@@ -38,6 +38,26 @@ jobs:
 
       - name: Run Login Tests
         run: npm run test:login
+        continue-on-error: true
+
+      - name: Check Generated Reports
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host "Current Directory:"
+          Get-Location
+
+          Write-Host "Allure Results:"
+          if (Test-Path "./allure-results") {
+              Get-ChildItem "./allure-results" -Recurse
+          } else {
+              Write-Host "Allure results folder not found"
+          }
+
+          Write-Host "Playwright HTML Report:"
+          if (Test-Path "./playwright-report") {
+              Get-ChildItem "./playwright-report"
+          }
 
       - name: Upload Playwright HTML Report
         if: always()

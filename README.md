@@ -1,2 +1,3 @@
-# Automation-Framework-Login
-New Repository for Chainex Testing .
+# Playwright Login Framework
+
+Automated test framework using Playwright with TypeScript and Page Object Model (POM).
