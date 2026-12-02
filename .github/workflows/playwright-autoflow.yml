@@ -9,11 +9,18 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
 jobs:
-  playwright-tests:
+  test:
     name: Run Login Automation
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      has_pages_report: ${{ steps.allure_gen.outputs.generated }}
 
     env:
       BASE_URL: ${{ secrets.BASE_URL }}
@@ -46,13 +53,16 @@ jobs:
         run: npx playwright test tests/UI/login
 
       - name: Generate Allure HTML Report
+        id: allure_gen
         if: always()
         shell: pwsh
         run: |
           if ((Test-Path "./allure-results") -and ((Get-ChildItem "./allure-results" -Filter "*-result.json" -Recurse).Count -gt 0)) {
               npm run allure:generate
+              "generated=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           } else {
               Write-Host "Skipping Allure report generation: no *-result.json files found in ./allure-results"
+              "generated=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           }
 
       - name: Check Generated Reports
@@ -125,3 +135,25 @@ jobs:
           path: allure-report/
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Upload Allure Report to Pages
+        if: always() && steps.allure_gen.outputs.generated == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: allure-report/
+
+  deploy:
+    name: Deploy Allure Report
+    needs: test
+    if: always() && needs.test.result != 'cancelled' && needs.test.outputs.has_pages_report == 'true'
+
+    runs-on: windows-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy Allure Report to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
