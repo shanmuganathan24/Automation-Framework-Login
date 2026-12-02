@@ -1,16 +1,25 @@
+
 name: Playwright Automation Tests
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
 
   pull_request:
-    branches: [main]
+    branches:
+      - main
 
   workflow_dispatch:
 
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
 jobs:
-  playwright-tests:
+
+  test:
     name: Run Login Automation
     runs-on: windows-latest
     timeout-minutes: 30
@@ -21,67 +30,343 @@ jobs:
       USER_PASSWORD: ${{ secrets.TEST_PASSWORD }}
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
 
+      # 1. Checkout Repository
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      # 2. Get Previous Allure History
+      - name: Get Allure History
+        shell: pwsh
+        run: |
+          if (Test-Path "previous-history") {
+              Remove-Item "previous-history" -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Path "previous-history" -Force | Out-Null
+
+          Write-Host "Checking previous Allure history..."
+
+          git fetch origin allure-history
+
+          if ($LASTEXITCODE -eq 0) {
+
+              git archive --format=tar -o previous-history.tar origin/allure-history history
+
+              if ($LASTEXITCODE -eq 0) {
+                  tar -xf previous-history.tar -C previous-history
+                  Remove-Item "previous-history.tar" -Force
+
+                  if (Test-Path "previous-history/history") {
+                      Write-Host "Previous Allure history found."
+                      Get-ChildItem "previous-history/history"
+                  }
+              }
+
+          } else {
+              Write-Host "No previous Allure history found. First execution."
+          }
+
+      # 3. Setup Node.js
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
 
+      # 4. Environment Check
+      - name: Environment Check
+        shell: pwsh
+        run: |
+          Write-Host "===== Environment ====="
+          Write-Host "Node: $(node --version)"
+          Write-Host "NPM: $(npm --version)"
+
+          Write-Host "BASE_URL configured: $([bool]$env:BASE_URL)"
+          Write-Host "USER_EMAIL configured: $([bool]$env:USER_EMAIL)"
+          Write-Host "USER_PASSWORD configured: $([bool]$env:USER_PASSWORD)"
+
+      # 5. Install Dependencies
       - name: Install Dependencies
         run: npm ci
 
+      # 6. Install Playwright Chromium
       - name: Install Playwright Chromium
         run: npx playwright install chromium
 
+      # 7. Prepare Report Directories
+      - name: Prepare Allure Environment
+        shell: pwsh
+        run: |
+          $folders = @(
+              "allure-results",
+              "playwright-report",
+              "test-results",
+              "allure-report"
+          )
+
+          foreach ($folder in $folders) {
+              New-Item -ItemType Directory -Path $folder -Force | Out-Null
+              Write-Host "Prepared: $folder"
+          }
+
+          @(
+              "Environment=Staging",
+              "Browser=Chromium",
+              "Automation=Playwright",
+              "Framework=Playwright Test",
+              "Node=$((node --version))",
+              "NPM=$((npm --version))",
+              "BaseURL=$env:BASE_URL"
+          ) | Set-Content "allure-results/environment.properties"
+
+          # Restore previous history before generating the new report
+          if (Test-Path "previous-history/history") {
+              New-Item -ItemType Directory -Path "allure-results/history" -Force | Out-Null
+
+              Copy-Item "previous-history/history/*" `
+                  "allure-results/history/" -Recurse -Force
+
+              Write-Host "Previous Allure history restored."
+          } else {
+              Write-Host "No previous history to restore."
+          }
+
+      # 8. Run Login Tests
       - name: Run Login Tests
+        id: playwright
         run: npm run test:login
         continue-on-error: true
 
+      # 9. Check Generated Reports
       - name: Check Generated Reports
         if: always()
         shell: pwsh
         run: |
-          Write-Host "Current Directory:"
-          Get-Location
+          $folders = @(
+              "allure-results",
+              "playwright-report",
+              "test-results"
+          )
 
-          Write-Host "Allure Results:"
-          if (Test-Path "./allure-results") {
-              Get-ChildItem "./allure-results" -Recurse
+          foreach ($folder in $folders) {
+              Write-Host ""
+              Write-Host "================================="
+              Write-Host "Checking $folder"
+              Write-Host "================================="
+
+              if (Test-Path $folder) {
+                  $files = Get-ChildItem $folder -Recurse -File
+                  Write-Host "Total files: $($files.Count)"
+
+                  $files | ForEach-Object {
+                      Write-Host $_.FullName
+                  }
+              } else {
+                  Write-Host "Folder not found."
+              }
+          }
+
+      # 10. Generate Allure HTML Report
+      - name: Generate Allure Report
+        if: always()
+        shell: pwsh
+        run: |
+          $results = Get-ChildItem "allure-results" -Recurse -File `
+              -Filter "*-result.json"
+
+          if ($results.Count -gt 0) {
+              Write-Host "Generating Allure HTML report..."
+
+              npm run allure:generate
+
+              if ($LASTEXITCODE -ne 0) {
+                  Write-Error "Allure report generation failed."
+                  exit 1
+              }
+
+              Write-Host "Allure report generated successfully."
           } else {
-              Write-Host "Allure results folder not found"
+              Write-Host "No Allure test result JSON files found."
+              Write-Host "Skipping HTML report generation."
           }
 
-          Write-Host "Playwright HTML Report:"
-          if (Test-Path "./playwright-report") {
-              Get-ChildItem "./playwright-report"
+      # 11. Save Allure History
+      - name: Save Allure History
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path "history-to-save") {
+              Remove-Item "history-to-save" -Recurse -Force
           }
 
+          New-Item -ItemType Directory -Path "history-to-save" -Force | Out-Null
+
+          if (Test-Path "allure-report/history") {
+              Copy-Item "allure-report/history" `
+                  "history-to-save/history" -Recurse -Force
+
+              Write-Host "New Allure history prepared."
+
+              Get-ChildItem "history-to-save/history" -Recurse
+          } else {
+              Write-Host "Allure history was not generated. Skipping history update."
+          }
+
+      # 12. Update Allure History Branch
+      - name: Update Allure History Branch
+        if: always()
+        shell: pwsh
+        run: |
+          if (!(Test-Path "history-to-save/history")) {
+              Write-Host "No history available to save."
+              exit 0
+          }
+
+          Write-Host "Preparing Allure history branch..."
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          $worktree = Join-Path $env:RUNNER_TEMP "allure-history-work"
+
+          if (Test-Path $worktree) {
+              git worktree remove $worktree --force
+          }
+
+          git fetch origin allure-history
+
+          if ($LASTEXITCODE -eq 0) {
+              git worktree add $worktree origin/allure-history
+
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Unable to create Allure history worktree."
+              }
+
+              git -C $worktree switch -C allure-history
+          } else {
+              Write-Host "Creating initial Allure history branch..."
+
+              git worktree add --detach $worktree HEAD
+
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Unable to create initial history worktree."
+              }
+
+              git -C $worktree switch --orphan allure-history
+
+              Get-ChildItem -LiteralPath $worktree -Force |
+                  Where-Object { $_.Name -ne ".git" } |
+                  Remove-Item -Recurse -Force
+          }
+
+          $destination = Join-Path $worktree "history"
+
+          if (Test-Path $destination) {
+              Remove-Item $destination -Recurse -Force
+          }
+
+          Copy-Item "history-to-save/history" $destination -Recurse -Force
+
+          git -C $worktree add --all
+
+          git -C $worktree diff --cached --quiet
+
+          if ($LASTEXITCODE -ne 0) {
+              git -C $worktree commit -m "Update Allure history"
+
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Allure history commit failed."
+              }
+
+              git -C $worktree push origin HEAD:refs/heads/allure-history
+
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Allure history push failed."
+              }
+
+              Write-Host "Allure history updated successfully."
+          } else {
+              Write-Host "No changes in Allure history."
+          }
+
+          git worktree remove $worktree --force
+
+      # 13. Upload Playwright HTML Report
       - name: Upload Playwright HTML Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: playwright-html-report
           path: playwright-report/
           retention-days: 14
           if-no-files-found: warn
 
+      # 14. Upload Playwright Test Results
       - name: Upload Playwright Test Results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: playwright-test-results
           path: test-results/
           retention-days: 14
           if-no-files-found: warn
 
+      # 15. Upload Allure Raw Results
       - name: Upload Allure Results
         if: always()
-        uses: actions/upload-artifact@v4 
+        uses: actions/upload-artifact@v6
         with:
           name: allure-results
           path: allure-results/
           retention-days: 14
           if-no-files-found: warn
+
+      # 16. Upload Allure HTML Report
+      - name: Upload Allure Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: allure-report
+          path: allure-report/
+          retention-days: 14
+          if-no-files-found: warn
+
+      # 17. Upload Allure Report to GitHub Pages
+      - name: Upload Allure Report to Pages
+        if: always()
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: allure-report/
+
+      # 18. Preserve Test Failure Status
+      - name: Check Test Execution Status
+        if: always() && steps.playwright.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Write-Error "Playwright tests failed. Check the uploaded reports."
+
+  # 19. Deploy Allure Report
+  deploy:
+    name: Deploy Allure Report
+    needs: test
+    if: always() && needs.test.result != 'cancelled'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+
+      - name: Deploy Allure Report to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
