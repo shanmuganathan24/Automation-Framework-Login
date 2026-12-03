@@ -16,10 +16,9 @@ export class LoginPage extends BasePage {
             .or(page.getByLabel(/email/i))
             .or(page.getByLabel(/username/i));
 
-        this.password = page.locator('#password')
-            .or(page.getByTestId('components-auth-password'))
-            .or(page.getByPlaceholder(/enter the password/i))
-            .or(page.getByLabel(/password/i));
+        this.password = page.locator('input#password')
+            .or(page.locator('input[data-testid="components-auth-password"]'))
+            .or(page.locator('input[placeholder="Enter the password"]'));
 
         this.loginButton = page.getByTestId('login-submit')
             .or(page.getByRole('button', { name: /login/i }))
